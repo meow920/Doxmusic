@@ -57,6 +57,22 @@ jobs:
           unzip -o -q "$RUNNER_TEMP/dox-source.zip" -x '.github/*'
           test -f settings.gradle.kts
 
+      # The first Dox Music zips carried a newer `core` folder than the app, which stops Gradle
+      # with "Unresolved reference 'librefm'". This swaps in the version the app was written for.
+      # It does nothing when `core` is already right.
+      - name: Use the matching core version
+        run: |
+          if [ -d core/service/librefm ]; then
+            git init -q "$RUNNER_TEMP/core"
+            git -C "$RUNNER_TEMP/core" fetch -q --depth 1 https://github.com/maxrave-dev/core.git 1670c8cc14910f9d168d28f6d5551eed84868e62
+            git -C "$RUNNER_TEMP/core" checkout -q FETCH_HEAD
+            rm -rf core
+            cp -r "$RUNNER_TEMP/core" core
+            rm -rf core/.git core/.github
+            cp androidApp/src/main/res/drawable/mono.xml core/media/media3/src/main/res/drawable/mono.xml
+            echo "Replaced core."
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -82,7 +98,7 @@ jobs:
       - name: Build the APK
         run: |
           chmod +x gradlew
-          ./gradlew androidApp:assembleDebug --no-configuration-cache --stacktrace
+          ./gradlew androidApp:assembleDebug --no-configuration-cache --stacktrace --continue
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
