@@ -1,0 +1,92 @@
+name: Build Dox Music
+
+# Builds an installable Android APK. No secrets and no paid services are needed.
+#
+# Two ways to set up the repository:
+#   A. Commit the extracted source (settings.gradle.kts at the repository root).
+#   B. Upload only the three DoxMusic-source-part*-of-3.zip files to the repository root,
+#      plus this file at .github/workflows/doxmusic.yml. The first step rebuilds the source.
+#      Names with a copy number, such as "part1-of-3 (1).zip", work too.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v6
+
+      - name: Rebuild the source from the three parts, if it is not committed
+        run: |
+          if [ -f settings.gradle.kts ]; then
+            echo "Source is already in the repository."
+            exit 0
+          fi
+          # A repeat download adds " (1)" or similar to a name, so accept any copy of each part.
+          shopt -s nullglob nocaseglob
+          copies() { local f=( *part"$1"-of-3*.zip* ); [ ${#f[@]} -eq 0 ] || printf '%s\n' "${f[@]}" | sort -r; }
+          mapfile -t one < <(copies 1)
+          mapfile -t two < <(copies 2)
+          mapfile -t three < <(copies 3)
+          [ ${#one[@]} -gt 0 ] || { echo "::error::No file found for part 1 (DoxMusic-source-part1-of-3.zip)"; exit 1; }
+          [ ${#two[@]} -gt 0 ] || { echo "::error::No file found for part 2 (DoxMusic-source-part2-of-3.zip)"; exit 1; }
+          [ ${#three[@]} -gt 0 ] || { echo "::error::No file found for part 3 (DoxMusic-source-part3-of-3.zip)"; exit 1; }
+
+          # With several copies, use the first combination that makes an undamaged zip.
+          found=
+          for a in "${one[@]}"; do
+            for b in "${two[@]}"; do
+              for c in "${three[@]}"; do
+                cat "$a" "$b" "$c" > "$RUNNER_TEMP/dox-source.zip"
+                if unzip -tqq "$RUNNER_TEMP/dox-source.zip" > /dev/null 2>&1; then
+                  echo "Using: $a | $b | $c"
+                  found=yes
+                  break 3
+                fi
+              done
+            done
+          done
+          [ -n "$found" ] || { echo "::error::The parts do not join into a valid zip. Upload all three again."; exit 1; }
+          unzip -o -q "$RUNNER_TEMP/dox-source.zip" -x '.github/*'
+          test -f settings.gradle.kts
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # Optional. Without it every run signs with a new debug key, so Android will not install a
+      # newer APK over an older one until the old one is uninstalled. To keep one key, add a
+      # repository secret DEBUG_KEYSTORE_B64 holding `base64 debug.keystore` (standard debug
+      # passwords: store and key "android", alias "androiddebugkey").
+      - name: Restore the signing key, if one is set
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          fi
+
+      - name: Build the APK
+        run: |
+          chmod +x gradlew
+          ./gradlew androidApp:assembleDebug --no-configuration-cache --stacktrace
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DoxMusic-apk
+          path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
